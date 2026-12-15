@@ -43,7 +43,7 @@ rc('text',usetex=True)
 #============================================================
 # PPD calculations adapted from Cyrille Doux's proof-of-concept notebook
 #============================================================
-def do_ppd(chainfile, fitsfile, posterior_usecorrs = None, posterior_scutini = None, outfbase = 'ppdtest', legtitle = 'PPD test', test_usecorrs = None, test_scutini = None,   twopt_section='2pt_like', do_bandplot=True, do_deltappd=True ,ppdlabel="PPD MixGauss", datalabel='Data',ftype='png', Nprobsamples = 15000,plotsonly=False):
+def do_ppd(chainfile, fitsfile, posterior_usecorrs = None, posterior_scutini = None, outfbase = 'ppdtest', legtitle = 'PPD test', test_usecorrs = None, test_scutini = None,   twopt_section='2pt_like', do_bandplot=True, do_deltappd=True ,ppdlabel="PPD MixGauss", datalabel='Data',ftype='png', Nprobsamples = 15000,plotsonly=False, pm_sigcrit_inv=None):
     """
     For a desired PPD test, read in importance sampled cosmosis chain
     set up PPD gaussian mixture, compute PPD value and create plots 
@@ -111,6 +111,16 @@ def do_ppd(chainfile, fitsfile, posterior_usecorrs = None, posterior_scutini = N
             when evaluating p-value. Default 15000 matches Cyrille's example code.
 
     plotsonly - assumes data has already been saved for ppd stats, just want to remake plots
+
+    pm_sigcrit_inv - optional. If given, marginalise over one point-mass (PM) amplitude per lens bin,
+            as the likelihood does analytically (MacCrann et al. 2020), by projecting the data, the
+            theory DVs and the covariance onto the complement of the PM templates before building the
+            PPD (see pm_project). Value: the Sigma_crit^-1 used for the templates, as a dict
+            {(lens_bin, source_bin): value} or a 2D array [lens_bin-1, source_bin-1]; pass the values
+            your likelihood used (e.g. from sigcrit_inv_from_chain, or at a fiducial cosmology).
+            Default None: no PM marginalisation (unchanged behaviour).
+            With PM marginalisation the PPD lives in the projected space, so the data-vector band
+            plot is skipped.
     """
     if (not plotsonly) and (not HAVETF):
         raise ValueError("Can't run ppd calcs without tensorflow modules")
@@ -130,7 +140,7 @@ def do_ppd(chainfile, fitsfile, posterior_usecorrs = None, posterior_scutini = N
         print("  ...testing data",test_usecorrs," with scale cuts from",test_scutini)
 
     if not plotsonly:
-        weights, dt_dat, dt_th, dt_cov = load_ppd_run(chainfile, fitsfile,  posterior_usecorrs, posterior_scutini, test_usecorrs, test_scutini, twopt_section)
+        weights, dt_dat, dt_th, dt_cov = load_ppd_run(chainfile, fitsfile,  posterior_usecorrs, posterior_scutini, test_usecorrs, test_scutini, twopt_section, pm_sigcrit_inv=pm_sigcrit_inv)
 
         print("Getting PPD Gaussian mixture model")
         ppd = get_PPD_MixtureGaussian_helper(dt_th, dt_cov, weights)
@@ -138,6 +148,11 @@ def do_ppd(chainfile, fitsfile, posterior_usecorrs = None, posterior_scutini = N
     shortfits = os.path.split(fitsfile)[-1]
     shortchain = os.path.split(chainfile)[-1]
     plotheader = legtitle+'\ntest DV from: '+shortfits+'\nchain file: '+shortchain
+    if pm_sigcrit_inv is not None:
+        plotheader += '\npoint mass marginalised (PM templates projected out)'
+        if do_bandplot:
+            print("  PM marginalisation on: skipping the data-vector band plot (the PPD is in the projected space)")
+            do_bandplot = False
     plt.title(plotheader,size=10)
 
     if do_bandplot:
@@ -183,7 +198,7 @@ def get_PPD_MixtureGaussian_helper(loc, cov, weights):
         components_distribution=tfd.MultivariateNormalTriL(loc=loc, scale_tril=tf.linalg.cholesky(cov)))
 
 #-------------------------
-def load_ppd_run(chainfile, fitsfile,  posterior_usecorrs = None, posterior_scutini = None, test_usecorrs=None, test_scutini=None, twopt_section='2pt_like'):
+def load_ppd_run(chainfile, fitsfile,  posterior_usecorrs = None, posterior_scutini = None, test_usecorrs=None, test_scutini=None, twopt_section='2pt_like', pm_sigcrit_inv=None):
     """
     Read info needed for PPD calc from cosmosis importance sampling chain run
     to save DV theory calcuulations
@@ -204,6 +219,10 @@ def load_ppd_run(chainfile, fitsfile,  posterior_usecorrs = None, posterior_scut
     test_usecorrs - list of 2pt corrs (like ['xip','xim','gammat','wtheta'])
                   that are part of dtest (data whose fit we want to test)
     test_scutini - ini file containing scale cuts specifying dtest
+
+    pm_sigcrit_inv - optional Sigma_crit^-1 for point-mass marginalisation (see do_ppd and pm_project).
+                  If given, the returned data, theory DVs and covariance are projected onto the
+                  complement of the PM templates (N -> N - k entries, k = lens bins with gammat).
     """
     if not os.path.isfile(chainfile):
         raise Warning("Can't open chain, skipping ppd calc for",chainfile)
@@ -296,6 +315,16 @@ def load_ppd_run(chainfile, fitsfile,  posterior_usecorrs = None, posterior_scut
     #  otherwise we'll use the goodness-of-fit setup. 
     conditional = not np.all(dc_dv_mask[dt_dv_mask])
 
+    if pm_sigcrit_inv is not None:
+        if conditional:
+            raise NotImplementedError("PM marginalisation is implemented for goodness-of-fit tests (test DV a subset "
+                                      "of the posterior DV); a conditional PPD would need the PM projection applied "
+                                      "consistently to the conditioning and the test data.")
+        T, lens = pm_templates(fitsfile, dt_dv_mask, pm_sigcrit_inv)
+        dt_dat, dt_th, cov_tt = pm_project(T, dt_dat, dt_th, cov_tt)
+        print("  PM marginalisation: projected out {} PM modes (lens bins {}), N = {} -> {}".format(
+            len(lens), list(lens), T.shape[1], len(dt_dat)))
+
     if not conditional:
         return weights.astype(np.float32), dt_dat.astype(np.float32), dt_th.astype(np.float32),  cov_tt.astype(np.float32)
     else:
@@ -340,6 +369,86 @@ def load_ppd_run(chainfile, fitsfile,  posterior_usecorrs = None, posterior_scut
         cov_chol = tf.linalg.cholesky(dt_cov_cond)
 
         return weights.astype(np.float32), dt_dat.astype(np.float32), dt_th_cond.astype(np.float32), dt_cov_cond.astype(np.float32)
+
+#============================================================
+# Point-mass (PM) marginalisation
+#============================================================
+# The Y3/Y6 likelihoods marginalise analytically over one point-mass amplitude per lens bin,
+#     gammat(theta) += a_l * Sigma_crit^-1(l, s) / theta^2      (MacCrann et al. 2020, MNRAS 491, 5498),
+# by adding sigma_a^2 T^T T to the covariance (applied to the inverse covariance through the Woodbury identity),
+# with an uninformative prior on a_l. The IS chains' theory DVs and the exported covariance do not include it, so
+# a PPD built from them weighs the PM directions that the likelihood discards. In the sigma_a -> infinity limit
+# the marginalised Gaussian likelihood depends on the data only through W d, where the rows of W span the
+# orthogonal complement of the k templates (the rows of T): the PM directions are projected out. pm_project does
+# exactly that to the data, the theory DVs and the covariance, so the PPD (Gaussian mixture) and Delta_PPD are
+# computed unchanged in N - k dimensions. Unlike C + sigma_a^2 T^T T, the projected covariance W C W^T is well
+# conditioned, which matters in float32.
+#-------------------------
+def sigcrit_inv_from_chain(chainfile, stat='median'):
+    """
+    Sigma_crit^-1 from the sigma_crit_inv_lens_source--sigma_crit_inv_<l>_<s> columns of a cosmosis chain
+    (e.g. an IS chain run with those columns saved), reduced over samples with stat ('median' or 'mean').
+    Returns {(lens_bin, source_bin): value}. Raises ValueError if the chain has no such columns.
+    """
+    with open(chainfile) as f:
+        cols = f.readline().lstrip('#').split()
+    low = [c.lower() for c in cols]
+    inds = [i for i, c in enumerate(low) if c.startswith('sigma_crit_inv_lens_source--sigma_crit_inv_')]
+    if not inds:
+        raise ValueError("no sigma_crit_inv_lens_source columns in " + chainfile)
+    vals = np.loadtxt(chainfile, usecols=inds)
+    red = {'median': np.median, 'mean': np.mean}[stat](vals, axis=0)
+    out = {}
+    for i, v in zip(inds, red):
+        l, s = low[i].split('--sigma_crit_inv_')[1].split('_')
+        out[(int(l), int(s))] = float(v)
+    return out
+
+#-------------------------
+def pm_templates(fitsfile, dvmask, sigcrit_inv):
+    """
+    PM templates on the entries of the fits DV (as returned by read_fits_file) selected by the boolean
+    dvmask, in that order. Row l: Sigma_crit^-1(l, s) / theta^2 on the gammat points of lens bin l (source
+    bin s; theta = ANG column, in radians), zero elsewhere.
+    sigcrit_inv: {(lens_bin, source_bin): value} or 2D array [lens_bin-1, source_bin-1].
+    Returns T (k x N), lens_bins (the k lens bins with gammat points selected by dvmask).
+    """
+    twopts, masks, dv, ang, b1, b2, cov = read_fits_file(fitsfile)
+    if 'gammat' not in masks:
+        raise ValueError("no gammat in " + fitsfile + ": nothing to marginalise")
+    gt = masks['gammat'][dvmask]
+    L, S = b1[dvmask], b2[dvmask]
+    theta = np.radians(ang[dvmask, 1] / 60.0)
+    if isinstance(sigcrit_inv, dict):
+        sc = lambda l, s: sigcrit_inv[(int(l), int(s))]
+    else:
+        arr = np.asarray(sigcrit_inv)
+        sc = lambda l, s: arr[int(l) - 1, int(s) - 1]
+    lens = np.array(sorted(set(L[gt])), dtype=int)
+    T = np.zeros((len(lens), int(np.sum(dvmask))))
+    for i, l in enumerate(lens):
+        sel = gt & (L == l)
+        T[i, sel] = theta[sel] ** -2 * np.array([sc(l, s) for s in S[sel]])
+    return T, lens
+
+#-------------------------
+def pm_projector(T):
+    """Rows: orthonormal basis W of the orthogonal complement of span(rows of T); shape (N - k) x N."""
+    _, _, vt = np.linalg.svd(T, full_matrices=True)
+    return vt[T.shape[0]:]
+
+#-------------------------
+def pm_project(T, dat, th, cov):
+    """
+    Project the data (N), theory DVs (Nsamples x N) and covariance (N x N) onto the complement of the PM
+    templates T; the sigma_a -> infinity limit of the likelihood's PM marginalisation (see the section note).
+    Returns float32 arrays with N - k entries per DV.
+    """
+    W = pm_projector(T)
+    dat = W @ np.asarray(dat, dtype=np.float64)
+    th = np.asarray(th, dtype=np.float64) @ W.T
+    cov = W @ np.asarray(cov, dtype=np.float64) @ W.T
+    return dat.astype(np.float32), th.astype(np.float32), cov.astype(np.float32)
 
 #============================================================
 # Helpers for parsing chains
