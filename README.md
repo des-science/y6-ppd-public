@@ -23,6 +23,26 @@ Once you have a chain file with your theory predictions saved for each sample (a
 * You could also run this via an interactive job set up with something like this: `salloc --nodes 1 --qos interactive --time 01:00:00 --constraint gpu --gpus 1 --account mynerscallocation`
 * If you're using GPUs, the calculation for each chain should only take a couple minutes. The calculations will also work on CPUS; but are likely to talk hours per chain rather than minutes.
 
+## Point-mass marginalisation
+
+The Y3 and Y6 3x2pt likelihoods marginalise analytically over one point-mass (PM) amplitude per lens bin, a term
+$a_l\,\Sigma_{\rm crit}^{-1}(l,s)/\theta^2$ in $\gamma_t$ (MacCrann et al. 2020, MNRAS 491, 5498). The theory DVs saved
+by the importance sampler and the exported covariance do not include it, so by default the PPD weighs the PM
+directions that the likelihood discards. To compute the PPD consistently with the likelihood, pass the
+$\Sigma_{\rm crit}^{-1}$ your likelihood used for the PM templates:
+
+```python
+sigcrit_inv = ppd.sigcrit_inv_from_chain(is_chain_with_sigcrit_columns)   # or {(lens, source): value}, or a 2D array
+ppd.do_ppd(chainfile, fitsfile, usecorrs, scutini, outfbase, label, pm_sigcrit_inv=sigcrit_inv)
+```
+
+This projects the PM templates out of the data, the theory DVs and the covariance (the $\sigma_a\to\infty$ limit of
+the Woodbury marginalisation) before building the Gaussian mixture, so Delta_PPD is computed in $N-k$ dimensions
+($k$ = lens bins with $\gamma_t$ data). The band plot is skipped in that mode. It is available for goodness-of-fit
+tests (test DV a subset of the posterior DV), not yet for conditional PPDs. `run_ppd_pm_example.py` runs the Y6 KP
+3x2pt chains with and without it and lists reference values; `tests/test_pm_marg.py` checks the projection
+(`python -m pytest tests/`).
+
 ## Output files
 Running PPD calculations can produce the following output files for each PPD test:
 * `outfile.ppdband-dat.txt`: A  file containing the data used to make the PPD "band plots" for visual inspection. Columns correspond to (0) data vector index, (1) the test data measurements, (2) the PPD mean, (3) the PPD standard deviation
